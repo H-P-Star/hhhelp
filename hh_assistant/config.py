@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, fields
+
+
+@dataclass
+class Settings:
+    search_text: str = "DevOps OR SRE OR системный администратор OR техническая поддержка"
+    area: str = "113"
+    salary: int = 0
+    currency: str = "RUR"
+    experience: str = ""
+    schedule: str = ""
+    employment: str = ""
+    match_threshold: int = 72
+    resume_id: str = ""
+    per_page: int = 20
+    pages: int = 2
+    interval_seconds: int = 900
+    auto_apply: bool = False
+    dry_run: bool = True
+    require_cover_letter: bool = True
+    cover_letter_template: str = (
+        "Здравствуйте! Меня заинтересовала вакансия {vacancy_name}. "
+        "{generated_body}\n\nС уважением, {candidate_name}"
+    )
+    lm_url: str = "http://198.18.0.1:1234/v1"
+    lm_model: str = "google/gemma-4-26b-a4b"
+
+    def public(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: dict) -> "Settings":
+        allowed = {f.name for f in fields(cls)}
+        clean = {k: v for k, v in value.items() if k in allowed}
+        for key in ("salary", "match_threshold", "per_page", "pages", "interval_seconds"):
+            if key in clean:
+                clean[key] = int(clean[key])
+        for key in ("auto_apply", "dry_run", "require_cover_letter"):
+            if key in clean:
+                clean[key] = bool(clean[key])
+        clean["match_threshold"] = max(0, min(100, clean.get("match_threshold", 72)))
+        clean["per_page"] = max(1, min(100, clean.get("per_page", 20)))
+        clean["pages"] = max(1, min(20, clean.get("pages", 2)))
+        clean["interval_seconds"] = max(60, clean.get("interval_seconds", 900))
+        return cls(**clean)
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default)
+
