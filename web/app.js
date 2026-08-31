@@ -7,6 +7,7 @@ function render(x){state=x;const w=x.worker,rs=x.auth.resumes||[],sel=$('#resume
  $('#log').innerHTML=x.events.map(e=>`<div class="${e.level==='error'?'error-text':''}">${esc(e.created_at)} · ${esc(e.message)}</div>`).join('')||'Событий пока нет.'}
 async function refresh(){try{render(await api('/api/state'))}catch(e){$('#notice').textContent=e.message}}
 $$('nav button').forEach(b=>b.onclick=()=>{$$('nav button,.tab').forEach(x=>x.classList.remove('active'));b.classList.add('active');$('#'+b.dataset.tab).classList.add('active')});
+$$('[data-query]').forEach(b=>b.onclick=()=>{const q=$('#form').elements.search_text;q.value=b.dataset.query;q.dispatchEvent(new Event('input',{bubbles:true}));q.focus()});
 $('#form').oninput=e=>{if(!formReady)return;formDirty=true;if(e.target.name==='match_threshold')$('#thresholdOut').textContent=e.target.value+'%';if(e.target.name==='auto_apply'&&e.target.checked)$('#form').elements.dry_run.checked=false;if(e.target.name==='dry_run'&&e.target.checked)$('#form').elements.auto_apply.checked=false;$('#notice').textContent='Есть несохранённые изменения'};
 function formValue(){const f=$('#form'),o=Object.fromEntries(new FormData(f));['dry_run','auto_apply','require_cover_letter'].forEach(k=>o[k]=f.elements[k].checked);return o}
 async function saveSettings(){const saved=await api('/api/settings',{method:'POST',body:JSON.stringify(formValue())});state.settings=saved;formDirty=false;fill(saved);$('#notice').textContent='Настройки сохранены';return saved}

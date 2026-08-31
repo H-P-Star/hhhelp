@@ -126,10 +126,25 @@ class LMStudioClient:
         text = re.sub(r"<[^>]+>", " ", html or "")
         return re.sub(r"\s+", " ", text).strip()
 
-    def analyze(self, resume: dict, vacancy: dict) -> dict:
+    def analyze(self, resume: dict, vacancy: dict, cover_template="", letter_creativity=1, candidate_name="") -> dict:
         resume_text = json.dumps(resume, ensure_ascii=False)[:30000]
         vacancy_text = json.dumps({"name": vacancy.get("name"), "description": self.plain(vacancy.get("description")), "key_skills": vacancy.get("key_skills", []), "experience": vacancy.get("experience"), "schedule": vacancy.get("schedule")}, ensure_ascii=False)[:30000]
-        prompt = f"""Ты карьерный аналитик в operations/DevOps/SRE. Сравни резюме и вакансию строго по фактам. Не придумывай опыт. Верни ТОЛЬКО JSON: {{"score": целое 0..100, "verdict": "короткий вывод", "strengths": [строки], "gaps": [строки], "cover_letter_body": "2-4 предложения без приветствия и подписи"}}.\nРЕЗЮМЕ:\n{resume_text}\nВАКАНСИЯ:\n{vacancy_text}"""
+        styles = {
+            0: "Письмо строго фактическое: упоминай только прямо подтверждённые резюме навыки.",
+            1: "Подчеркни переносимые навыки и готовность быстро освоить близкие технологии, чётко отделяя опыт от готовности учиться.",
+            2: "Пиши уверенно и амбициозно, делай акцент на потенциале быстрого освоения технологий, но не утверждай, что кандидат уже работал с тем, чего нет в резюме.",
+        }
+        template = cover_template or "Здравствуйте! {generated_body}\n\nС уважением, {candidate_name}"
+        prompt = f"""Ты карьерный аналитик в operations/DevOps/SRE. Сравни резюме и вакансию по фактам. Не выдумывай места работы, сроки, достижения, сертификаты или владение отсутствующими навыками. {styles[int(letter_creativity)]}
+Сгенерируй индивидуальное сопроводительное письмо под эту вакансию, используя шаблон как структуру и стиль. Замени переменные {{vacancy_name}}, {{candidate_name}}, {{generated_body}}. Если переменных нет, всё равно адаптируй весь текст шаблона к вакансии. Не копируй нерелевантные названия компаний из шаблона.
+Верни ТОЛЬКО JSON: {{"score": целое 0..100, "verdict": "короткий вывод", "strengths": [строки], "gaps": [строки], "cover_letter": "полный готовый текст письма"}}.
+ИМЯ КАНДИДАТА: {candidate_name}
+ШАБЛОН ПИСЬМА:
+{template[:10000]}
+РЕЗЮМЕ:
+{resume_text}
+ВАКАНСИЯ:
+{vacancy_text}"""
         payload = {"model": self.model, "temperature": 0.15, "messages": [{"role": "system", "content": "Отвечай валидным JSON на русском языке."}, {"role": "user", "content": prompt}]}
         result = self.http.request("POST", self.base_url + "/chat/completions", json_body=payload, timeout=180, retry_network=True)
         content = result["choices"][0]["message"]["content"].strip()

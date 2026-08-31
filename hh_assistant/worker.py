@@ -75,8 +75,10 @@ class Worker:
                 try:
                     self.state["phase"] = f"analysis:{vid}"
                     vacancy = self.hh.vacancy(token, vid)
-                    analysis = lm.analyze(resume, vacancy)
-                    letter = settings.cover_letter_template.format(vacancy_name=vacancy.get("name", ""), generated_body=analysis.get("cover_letter_body", ""), candidate_name=me.get("first_name", ""))
+                    analysis = lm.analyze(resume, vacancy, settings.cover_letter_template, settings.letter_creativity, me.get("first_name", ""))
+                    letter = analysis.get("cover_letter", "").strip()
+                    if not letter:
+                        letter = settings.cover_letter_template.format(vacancy_name=vacancy.get("name", ""), generated_body=analysis.get("cover_letter_body", ""), candidate_name=me.get("first_name", ""))
                     row = {"id": vid, "name": vacancy.get("name", ""), "employer": vacancy.get("employer", {}).get("name", ""), "url": vacancy.get("alternate_url", f"https://hh.ru/vacancy/{vid}"), "score": analysis["score"], "verdict": analysis.get("verdict", ""), "strengths": analysis.get("strengths", []), "gaps": analysis.get("gaps", []), "letter": letter, "published_at": vacancy.get("published_at", "")}
                     if analysis["score"] < settings.match_threshold:
                         row["status"] = "below_threshold"

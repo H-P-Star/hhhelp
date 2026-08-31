@@ -21,6 +21,7 @@ class Settings:
     auto_apply: bool = False
     dry_run: bool = True
     require_cover_letter: bool = True
+    letter_creativity: int = 1
     cover_letter_template: str = (
         "Здравствуйте! Меня заинтересовала вакансия {vacancy_name}. "
         "{generated_body}\n\nС уважением, {candidate_name}"
@@ -35,7 +36,7 @@ class Settings:
     def from_dict(cls, value: dict) -> "Settings":
         allowed = {f.name for f in fields(cls)}
         clean = {k: v for k, v in value.items() if k in allowed}
-        for key in ("salary", "match_threshold", "per_page", "pages", "interval_seconds"):
+        for key in ("salary", "match_threshold", "per_page", "pages", "interval_seconds", "letter_creativity"):
             if key in clean:
                 clean[key] = int(clean[key])
         for key in ("auto_apply", "dry_run", "require_cover_letter"):
@@ -45,9 +46,9 @@ class Settings:
         clean["per_page"] = max(1, min(100, clean.get("per_page", 20)))
         clean["pages"] = max(1, min(20, clean.get("pages", 2)))
         clean["interval_seconds"] = max(60, clean.get("interval_seconds", 900))
+        clean["letter_creativity"] = max(0, min(2, clean.get("letter_creativity", 1)))
         return cls(**clean)
 
 
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
-
