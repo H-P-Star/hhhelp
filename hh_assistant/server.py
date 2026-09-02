@@ -26,6 +26,8 @@ class Application:
         self.hh = HHClient(user_agent=env("HH_USER_AGENT", "HHOperationsAssistant/1.0 admin@example.invalid"))
         self.worker = Worker(self.store, self.hh)
         self.browser_auth = BrowserAuth(self.store, self.hh)
+        if self.store.get_json("worker_enabled", False):
+            self.worker.start()
 
     def auth_status(self):
         token = self.store.token().get("access_token")
@@ -102,10 +104,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/auth/browser/submit":
                 body = self.body(); self.app.browser_auth.submit(str(body.get("kind", "")), str(body.get("value", "")))
                 return self.json_response({"submitted": True})
+            if path == "/api/auth/browser/reset":
+                self.app.browser_auth.reset()
+                return self.json_response({"reset": True})
             if path == "/api/worker/start":
-                return self.json_response({"started": self.app.worker.start(), "worker": self.app.worker.status()})
+                started = self.app.worker.start(); self.app.store.set_json("worker_enabled", True)
+                return self.json_response({"started": started, "worker": self.app.worker.status()})
             if path == "/api/worker/stop":
-                self.app.worker.stop(); return self.json_response({"stopped": True})
+                self.app.store.set_json("worker_enabled", False); self.app.worker.stop(); return self.json_response({"stopped": True})
             if path == "/api/lm/test":
                 s = self.app.store.settings()
                 result = LMStudioClient(s.lm_url, s.lm_model).http.request("GET", s.lm_url.rstrip("/") + "/models", timeout=10)

@@ -39,6 +39,11 @@ class BrowserAuth:
         self.thread = threading.Thread(target=self._thread, args=(username,), daemon=True, name="hh-browser-auth")
         self.thread.start()
 
+    def reset(self):
+        if self.thread and self.thread.is_alive(): raise ValueError("Авторизация ещё выполняется")
+        self.inputs.clear(); self.input_event.clear()
+        self.data = {"running": False, "stage": "idle", "message": "", "captcha": ""}
+
     def submit(self, kind: str, value: str):
         if kind not in {"code", "captcha"}: raise ValueError("Неизвестный тип ответа")
         if not value.strip(): raise ValueError("Поле не может быть пустым")
@@ -110,6 +115,7 @@ class BrowserAuth:
                 token = await asyncio.to_thread(self.hh.exchange_android_code, ANDROID_CLIENT_ID, ANDROID_CLIENT_SECRET, code)
                 token["obtained_at"] = time.time(); token["auth_kind"] = "android"
                 self.store.save_token(token)
+                self.store.set_json("browser_cookies", await context.cookies())
                 self._set(running=False, stage="done", message="Авторизация прошла успешно", captcha="")
             finally:
                 await browser.close()

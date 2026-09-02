@@ -34,6 +34,9 @@ class Store:
               id INTEGER PRIMARY KEY AUTOINCREMENT, level TEXT, message TEXT, created_at TEXT
             );
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(vacancies)")}
+            if "accredited_it" not in columns: db.execute("ALTER TABLE vacancies ADD COLUMN accredited_it INTEGER NOT NULL DEFAULT 0")
+            if "remote" not in columns: db.execute("ALTER TABLE vacancies ADD COLUMN remote INTEGER NOT NULL DEFAULT 0")
 
     def get_json(self, key: str, default=None):
         with self.connect() as db:
@@ -59,14 +62,14 @@ class Store:
 
     def upsert_vacancy(self, row: dict):
         now = datetime.now(timezone.utc).isoformat()
-        data = {**{"employer": "", "url": "", "score": None, "verdict": "", "strengths": "[]", "gaps": "[]", "letter": "", "status": "new", "error": "", "published_at": ""}, **row, "updated_at": now}
+        data = {**{"employer": "", "url": "", "score": None, "verdict": "", "strengths": "[]", "gaps": "[]", "letter": "", "status": "new", "error": "", "published_at": "", "accredited_it": 0, "remote": 0}, **row, "updated_at": now}
         for key in ("strengths", "gaps"):
             if not isinstance(data[key], str):
                 data[key] = json.dumps(data[key], ensure_ascii=False)
-        cols = "id,name,employer,url,score,verdict,strengths,gaps,letter,status,error,published_at,updated_at"
+        cols = "id,name,employer,url,score,verdict,strengths,gaps,letter,status,error,published_at,updated_at,accredited_it,remote"
         vals = tuple(data[k] for k in cols.split(","))
         with self.lock, self.connect() as db:
-            db.execute(f"INSERT INTO vacancies({cols}) VALUES({','.join('?' for _ in vals)}) ON CONFLICT(id) DO UPDATE SET name=excluded.name,employer=excluded.employer,url=excluded.url,score=excluded.score,verdict=excluded.verdict,strengths=excluded.strengths,gaps=excluded.gaps,letter=excluded.letter,status=excluded.status,error=excluded.error,published_at=excluded.published_at,updated_at=excluded.updated_at", vals)
+            db.execute(f"INSERT INTO vacancies({cols}) VALUES({','.join('?' for _ in vals)}) ON CONFLICT(id) DO UPDATE SET name=excluded.name,employer=excluded.employer,url=excluded.url,score=excluded.score,verdict=excluded.verdict,strengths=excluded.strengths,gaps=excluded.gaps,letter=excluded.letter,status=excluded.status,error=excluded.error,published_at=excluded.published_at,updated_at=excluded.updated_at,accredited_it=excluded.accredited_it,remote=excluded.remote", vals)
 
     def vacancies(self, limit=200):
         with self.connect() as db:
@@ -78,6 +81,11 @@ class Store:
                 except json.JSONDecodeError: row[key] = []
         return result
 
+    def vacancy(self, vacancy_id: str):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM vacancies WHERE id=?", (str(vacancy_id),)).fetchone()
+        return dict(row) if row else None
+
     def event(self, message: str, level="info"):
         with self.lock, self.connect() as db:
             db.execute("INSERT INTO events(level,message,created_at) VALUES(?,?,?)", (level, message, datetime.now(timezone.utc).isoformat()))
@@ -85,4 +93,3 @@ class Store:
     def events(self, limit=100):
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
-

@@ -78,7 +78,7 @@ class HHClient:
     def resumes(self, token): return self.get("/resumes/mine", token)
 
     def search(self, token, settings, page):
-        params = {"text": settings.search_text, "area": settings.area, "salary": settings.salary or None, "currency": settings.currency if settings.salary else None, "experience": settings.experience, "schedule": settings.schedule, "employment": settings.employment, "per_page": settings.per_page, "page": page, "order_by": "publication_time", "only_with_salary": "true" if settings.salary else None}
+        params = {"text": settings.search_text, "area": settings.area, "salary": settings.salary or None, "currency": settings.currency if settings.salary else None, "experience": settings.experience, "schedule": "remote" if settings.remote_only else settings.schedule, "work_format": "REMOTE" if settings.remote_only else None, "employment": settings.employment, "per_page": settings.per_page, "page": page, "order_by": "publication_time", "only_with_salary": "true" if settings.salary else None}
         return self.get("/vacancies", token, params)
 
     def vacancy(self, token, vacancy_id): return self.get(f"/vacancies/{vacancy_id}", token)
@@ -150,6 +150,11 @@ class LMStudioClient:
         content = result["choices"][0]["message"]["content"].strip()
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        parsed = json.loads(content)
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError:
+            start = content.find("{")
+            if start < 0: raise
+            parsed, _ = json.JSONDecoder().raw_decode(content[start:])
         parsed["score"] = max(0, min(100, int(parsed["score"])))
         return parsed

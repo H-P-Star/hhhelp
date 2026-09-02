@@ -12,6 +12,9 @@ class Settings:
     currency: str = "RUR"
     experience: str = ""
     schedule: str = ""
+    remote_only: bool = False
+    accredited_it_mode: str = "prefer"
+    auto_solve_tests: bool = False
     employment: str = ""
     match_threshold: int = 72
     resume_id: str = ""
@@ -39,7 +42,7 @@ class Settings:
         for key in ("salary", "match_threshold", "per_page", "pages", "interval_seconds", "letter_creativity"):
             if key in clean:
                 clean[key] = int(clean[key])
-        for key in ("auto_apply", "dry_run", "require_cover_letter"):
+        for key in ("auto_apply", "dry_run", "require_cover_letter", "remote_only", "auto_solve_tests"):
             if key in clean:
                 clean[key] = bool(clean[key])
         clean["match_threshold"] = max(0, min(100, clean.get("match_threshold", 72)))
@@ -47,6 +50,8 @@ class Settings:
         clean["pages"] = max(1, min(20, clean.get("pages", 2)))
         clean["interval_seconds"] = max(60, clean.get("interval_seconds", 900))
         clean["letter_creativity"] = max(0, min(2, clean.get("letter_creativity", 1)))
+        if clean.get("accredited_it_mode", "prefer") not in {"any", "prefer", "only"}:
+            clean["accredited_it_mode"] = "prefer"
         return cls(**clean)
 
 
