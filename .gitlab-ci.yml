@@ -1,41 +1,47 @@
-# git !reference 
-
 stages:
   - stage_build
   - stage_test
   - stage_deploy
 
 variables:
-  OWNER_NAME    : Sergey Nikitin
-  CICD_VERSION  : v1.0
-  LOG_FILE_NAME : log.txt
-
+  OWNER_NAME: "Sergey Nikitin"
+  CICD_VERSION: "v1.0"
+  LOG_FILE_NAME: log.txt
 
 build_job:
-    stage: stage_build
-    script:
-        - echo "---Build Stage---"
-        - echo "---Build...---" >> $LOG_FILE_NAME
-        - echo "---Build COMPLITED---"
+  stage: stage_build
+  script:
+    - echo "---Build Stage---"
+    - echo "---Build...---" >> $LOG_FILE_NAME
+    - echo "---Build COMPLETED---"
+  artifacts:
+    paths:
+      - log.txt
 
 test_job1:
-    stage: stage_test
-    script:
-        - echo "---Stage test1---"
-        - echo "---TEST1...---" >> $LOG_FILE_NAME
-        - echo "---TEST1 COMPLITED---"
+  stage: stage_test
+  script:
+    - echo "---Stage test1---"
+    - echo "---TEST1...---" >> $LOG_FILE_NAME
+    - echo "---TEST1 COMPLETED---"
+  artifacts:
+    paths:
+      - log.txt
 
 test_job2:
-    stage: stage_test
-    script:
-        - echo "---Stage test2---"
-        - echo "---TEST2...---" >> $LOG_FILE_NAME
-        - echo "---TEST2 COMPLITED---"
-
+  stage: stage_test
+  script:
+    - echo "---Stage test2---"
+    - echo "---TEST2...---" >> $LOG_FILE_NAME
+    - echo "---TEST2 COMPLETED---"
+  artifacts:
+    paths:
+      - log.txt
 
 deploy_to_test:
-    stage: deploy
-        - echo "---Stage deploy---"
-        - echo "---deploy...---" >> $LOG_FILE_NAME
-        - echo "---deploy COMPLITED---"
-        - cat $LOG_FILE_NAME
+  stage: stage_deploy
+  script:
+    - echo "---Stage deploy---"
+    - echo "---deploy...---" >> $LOG_FILE_NAME
+    - echo "---deploy COMPLETED---"
+    - cat $LOG_FILE_NAME
