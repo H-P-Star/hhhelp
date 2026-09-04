@@ -17,6 +17,10 @@ stages:
   - deploy
 
 default:
+  # Все jobs используют container images и должны попадать только на Docker
+  # executor. Shell executor игнорирует директиву image:.
+  tags:
+    - docker
   # Новый push отменяет устаревшие jobs той же ветки/MR.
   interruptible: true
   # Повторяем только инфраструктурные сбои Runner, но не ошибки кода.

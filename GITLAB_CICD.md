@@ -202,6 +202,18 @@ Git-тега и вручную.
 
 ## 3. Требования к GitLab Runner
 
+Назначьте project Runner следующие параметры:
+
+```text
+Tags: docker
+Run untagged jobs: выключить
+```
+
+В `.gitlab-ci.yml` тег `docker` задан глобально через `default: tags`, поэтому
+каждый job попадёт только на Docker executor. Не назначайте тег `docker`
+существующему Shell Runner: Shell executor игнорирует директиву `image:` и на
+нём проверки завершаются ошибкой `python: command not found`.
+
 Проверочные jobs работают на обычном Docker Runner. Сборка использует Docker in
 Docker, поэтому Runner должен разрешать privileged services.
 
