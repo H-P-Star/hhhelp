@@ -1,0 +1,25 @@
+# Секреты и постоянные данные никогда не должны попадать в Docker build context.
+.env
+.auth/
+data/
+
+# Служебные файлы Git и локальные Python-кэши не нужны приложению.
+.git/
+.gitignore
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Локальные окружения и IDE.
+.venv/
+venv/
+.idea/
+.vscode/
+
+# Документация и CI-конфигурация не нужны в runtime image.
+.gitlab-ci.yml
+GITLAB_CICD.md

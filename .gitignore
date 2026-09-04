@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .env
 .auth/
+hhru_deploy_key
+hhru_deploy_key.pub
+hhru_known_hosts
