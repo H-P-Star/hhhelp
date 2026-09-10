@@ -102,6 +102,7 @@ build_container:
   services:
     - name: docker:27.5.1-dind
       alias: docker
+      command: ["--insecure-registry=gitlab.example.com:5050"]
   before_script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
