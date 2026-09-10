@@ -141,6 +141,9 @@ build_container:
     - chmod 644 ~/.ssh/known_hosts
   script:
     # RELEASE_IMAGE позволяет откатиться на любой ранее собранный tag/SHA.
+    - 'test -n "$DEPLOY_REGISTRY_USER" || { echo "DEPLOY_REGISTRY_USER is empty"; exit 1; }'
+    - 'test -n "$DEPLOY_REGISTRY_PASSWORD" || { echo "DEPLOY_REGISTRY_PASSWORD is empty"; exit 1; }'
+    - 'printf "Registry username: <%s>\n" "$DEPLOY_REGISTRY_USER"'
     - TARGET_IMAGE="${RELEASE_IMAGE:-$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA}"
     - printf '%s' "$DEPLOY_REGISTRY_PASSWORD" | ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker login -u '$DEPLOY_REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
     - ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker pull '$TARGET_IMAGE'"
