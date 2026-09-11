@@ -140,12 +140,13 @@ build_container:
     - cp "$SSH_KNOWN_HOSTS" ~/.ssh/known_hosts
     - chmod 644 ~/.ssh/known_hosts
   script:
-    # RELEASE_IMAGE позволяет откатиться на любой ранее собранный tag/SHA.
-    - 'test -n "$DEPLOY_REGISTRY_USER" || { echo "DEPLOY_REGISTRY_USER is empty"; exit 1; }'
-    - 'test -n "$DEPLOY_REGISTRY_PASSWORD" || { echo "DEPLOY_REGISTRY_PASSWORD is empty"; exit 1; }'
-    - 'printf "Registry username: <%s>\n" "$DEPLOY_REGISTRY_USER"'
+    # GitLab выдаёт credentials текущего job; pull выполняется до их истечения.
+    - 'test -n "$CI_REGISTRY" || { echo "CI_REGISTRY is empty"; exit 1; }'
+    - 'test -n "$CI_REGISTRY_USER" || { echo "CI_REGISTRY_USER is empty"; exit 1; }'
+    - 'test -n "$CI_REGISTRY_PASSWORD" || { echo "CI_REGISTRY_PASSWORD is empty"; exit 1; }'
+    # RELEASE_IMAGE позволяет откатиться на ранее собранный tag/SHA этого проекта.
     - TARGET_IMAGE="${RELEASE_IMAGE:-$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA}"
-    - printf '%s' "$DEPLOY_REGISTRY_PASSWORD" | ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker login -u '$DEPLOY_REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker login -u '$CI_REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
     - ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker pull '$TARGET_IMAGE'"
     # Запоминаем предыдущий image для автоматического rollback при плохом health check.
     - PREVIOUS_IMAGE="$(ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "docker inspect --format='{{.Config.Image}}' hh-assistant 2>/dev/null || true")"

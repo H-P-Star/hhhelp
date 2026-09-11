@@ -286,8 +286,8 @@ production-секреты — также `Protected`.
 |---|---|---|
 | `DEPLOY_SSH_PRIVATE_KEY` | File | Приватный Ed25519-ключ CI-пользователя |
 | `SSH_KNOWN_HOSTS` | File | Проверенные host keys серверов |
-| `DEPLOY_REGISTRY_USER` | Variable | Пользователь Deploy Token с `read_registry` |
-| `DEPLOY_REGISTRY_PASSWORD` | Variable | Секрет Deploy Token |
+| `CI_REGISTRY_USER` | Автоматическая | Пользователь Registry текущего job |
+| `CI_REGISTRY_PASSWORD` | Автоматическая | Временный токен Registry текущего job |
 | `RELEASE_IMAGE` | Variable, optional | Image для ручного rollback |
 
 Staging:
@@ -317,11 +317,19 @@ host-портом из `STAGING_BIND` или `PRODUCTION_BIND`.
 выполняйте непроверенный `ssh-keyscan` внутри pipeline: это убирает защиту от
 подмены сервера.
 
-### Deploy Token вместо CI_JOB_TOKEN
+### Авторизация Registry при деплое
 
-Создайте Project Deploy Token с единственным scope `read_registry`. Он нужен
-серверу для скачивания приватного image и подходит лучше временного
-`CI_JOB_TOKEN`.
+Текущий deploy-шаблон использует встроенные `CI_REGISTRY_USER` и
+`CI_REGISTRY_PASSWORD`. Создавать их вручную не нужно. Токен действует только
+во время job: login и pull выполняются в этом же job. Запуск уже скачанного
+контейнера после завершения job не требует действующего токена.
+
+Ранее описанные в этом документе `DEPLOY_REGISTRY_USER` и
+`DEPLOY_REGISTRY_PASSWORD` больше не используются шаблоном. Deploy Token с
+`read_registry` нужен только для отдельного доступа вне CI. Для образов другого
+проекта нужно отдельно настроить доступ job token.
+
+Источник: https://docs.gitlab.com/ci/variables/predefined_variables/
 
 ## 6. Когда запускаются jobs
 
