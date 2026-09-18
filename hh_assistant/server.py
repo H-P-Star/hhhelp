@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class Application:
     def __init__(self, db_path="data/hh-assistant.db"):
         self.store = Store(db_path)
+        self.store.recover_applications()
         self.hh = HHClient(user_agent=env("HH_USER_AGENT", "HHOperationsAssistant/1.0 admin@example.invalid"))
         self.worker = Worker(self.store, self.hh)
         self.browser_auth = BrowserAuth(self.store, self.hh)
@@ -69,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         try:
             if parsed.path == "/api/state":
-                return self.json_response({"settings": self.app.store.settings().public(), "auth": self.app.auth_status(), "browser_auth": self.app.browser_auth.status(), "worker": self.app.worker.status(), "vacancies": self.app.store.vacancies(), "events": self.app.store.events()})
+                return self.json_response({"settings": self.app.store.settings().public(), "auth": self.app.auth_status(), "browser_auth": self.app.browser_auth.status(), "worker": self.app.worker.status(), "vacancies": self.app.store.vacancies(), "events": self.app.store.events(), "metrics": self.app.store.metrics()})
             if parsed.path == "/api/auth/start":
                 client_id = env("HH_CLIENT_ID")
                 if not client_id: return self.json_response({"error": "Задайте HH_CLIENT_ID и HH_CLIENT_SECRET"}, 400)
@@ -95,6 +96,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         try:
+            if path.startswith("/api/vacancies/"):
+                parts = path.strip("/").split("/")
+                if len(parts) != 4: raise ValueError("Неверный адрес действия")
+                return self.json_response(self.app.worker.action(parts[2], parts[3], self.body()))
             if path == "/api/settings":
                 settings = Settings.from_dict(self.body()); self.app.store.save_settings(settings)
                 return self.json_response(settings.public())

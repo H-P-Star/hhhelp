@@ -87,7 +87,7 @@ sudo docker run --rm hello-world
 sudo adduser --disabled-password --gecos "" deploy
 sudo usermod -aG docker deploy
 sudo install -d -m 750 -o deploy -g deploy /opt/hh-assistant
-sudo install -d -m 750 -o deploy -g deploy /opt/hh-assistant/data
+sudo install -d -m 750 -o 10001 -g deploy /opt/hh-assistant/data
 sudo touch /opt/hh-assistant/.env
 sudo chown deploy:deploy /opt/hh-assistant/.env
 sudo chmod 600 /opt/hh-assistant/.env
@@ -249,7 +249,7 @@ Git-метаданные. Не удаляйте эти правила: инач�
 
 ```bash
 sudo install -d -m 750 -o DEPLOY_USER -g DEPLOY_USER /opt/hh-assistant
-sudo install -d -m 750 -o DEPLOY_USER -g DEPLOY_USER /opt/hh-assistant/data
+sudo install -d -m 750 -o 10001 -g DEPLOY_USER /opt/hh-assistant/data
 sudoedit /opt/hh-assistant/.env
 ```
 
@@ -419,3 +419,11 @@ RELEASE_IMAGE=registry.example.com/group/hhru:<старый-SHA-или-tag>
 - GitLab CI/CD variables: <https://docs.gitlab.com/ci/variables/>
 - GitLab Deploy Tokens: <https://docs.gitlab.com/user/project/deploy_tokens/>
 - GitLab CI/CD YAML: <https://docs.gitlab.com/ci/yaml/>
+
+### Владелец каталога SQLite
+
+Образ запускает приложение с UID `10001` (Dockerfile: `USER assistant`).
+Каталог bind mount `/opt/hh-assistant/data` должен быть доступен этому UID
+на запись. Владение пользователя SSH `deploy` не даёт приложению такой доступ.
+11 сентября владелец пустого каталога на staging исправлен на `10001`;
+контейнер запущен, SQLite создана, HTTP-проверка прошла.

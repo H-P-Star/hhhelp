@@ -12,6 +12,7 @@ from .clients import LMStudioClient
 
 class TestSolverError(RuntimeError): pass
 class TestSessionRequired(TestSolverError): pass
+class TestSubmissionUncertain(RuntimeError): pass
 
 
 def find_key(data, key):
@@ -57,10 +58,11 @@ class HHTestSolver:
         if not xsrf: raise TestSessionRequired("В web-сессии отсутствует CSRF-токен — повторите вход")
         return url, test, xsrf
 
-    def solve_and_apply(self, vacancy: dict, resume: dict, resume_id: str, letter=""):
+    def solve_and_apply(self, vacancy: dict, resume: dict, resume_id: str, letter="", before_send=None):
         vacancy_id = str(vacancy["id"]); referer, test, xsrf = self._load(vacancy_id)
         payload = {"_xsrf": xsrf, "uidPk": test["uidPk"], "guid": test["guid"], "startTime": test["startTime"], "testRequired": test["required"], "vacancy_id": vacancy_id, "resume_hash": resume_id, "ignore_postponed": "true", "incomplete": "false", "mark_applicant_visible_in_vacancy_country": "false", "country_ids": "[]", "lux": "true", "withoutTest": "no", "letter": letter}
         for task in test.get("tasks", []):
+            if before_send: before_send()
             question = re.sub(r"<[^>]+>", " ", task.get("description") or "").strip()
             solutions = task.get("candidateSolutions") or []
             answer = self._answer(question, solutions, resume, vacancy)
@@ -71,9 +73,10 @@ class HHTestSolver:
         headers = self._headers(referer)
         headers.update({"Content-Type": "application/x-www-form-urlencoded", "X-Hhtmfrom": "vacancy", "X-Hhtmsource": "vacancy_response", "X-Requested-With": "XMLHttpRequest", "X-Xsrftoken": xsrf})
         request = urllib.request.Request("https://hh.ru/applicant/vacancy_response/popup", data=urllib.parse.urlencode(payload).encode(), headers=headers, method="POST")
+        if before_send: before_send()
         status, body = self._open(request)
         try: result = json.loads(body)
-        except json.JSONDecodeError: raise TestSolverError(f"HH вернул не-JSON ответ на тест (HTTP {status})")
+        except json.JSONDecodeError: raise TestSubmissionUncertain(f"Результат отправки теста неизвестен: HH вернул не-JSON ответ (HTTP {status})")
         if str(result.get("success", "")).lower() != "true": raise TestSolverError(result.get("error") or f"Тест не принят: {result}")
         return result
 

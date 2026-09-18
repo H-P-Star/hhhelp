@@ -9,6 +9,21 @@ from pathlib import Path
 from .config import Settings
 
 
+OUTCOMES = {"", "applied", "reply", "interview", "rejected", "offer"}
+JSON_FIELDS = ("strengths", "gaps", "requirements")
+EXTRA_COLUMNS = {
+    "requirements": "TEXT NOT NULL DEFAULT '[]'",
+    "analysis_resume_id": "TEXT NOT NULL DEFAULT ''",
+    "favorite": "INTEGER NOT NULL DEFAULT 0",
+    "outcome": "TEXT NOT NULL DEFAULT ''",
+    "notes": "TEXT NOT NULL DEFAULT ''",
+    "applied_at": "TEXT NOT NULL DEFAULT ''",
+    "application_resume_id": "TEXT NOT NULL DEFAULT ''",
+    "search_query": "TEXT NOT NULL DEFAULT ''",
+    "search_source": "TEXT NOT NULL DEFAULT 'legacy'",
+}
+
+
 class Store:
     def __init__(self, path: str = "data/hh-assistant.db"):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -38,6 +53,22 @@ class Store:
             if "accredited_it" not in columns: db.execute("ALTER TABLE vacancies ADD COLUMN accredited_it INTEGER NOT NULL DEFAULT 0")
             if "remote" not in columns: db.execute("ALTER TABLE vacancies ADD COLUMN remote INTEGER NOT NULL DEFAULT 0")
 
+            for name, definition in EXTRA_COLUMNS.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE vacancies ADD COLUMN {name} {definition}")
+            if "outcome" not in columns:
+                db.execute("UPDATE vacancies SET outcome='applied',applied_at=updated_at WHERE status='applied'")
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS application_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, vacancy_id TEXT NOT NULL,
+                created_at TEXT NOT NULL, status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS outcome_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, vacancy_id TEXT NOT NULL,
+                outcome TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            """)
+
     def get_json(self, key: str, default=None):
         with self.connect() as db:
             row = db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
@@ -60,31 +91,85 @@ class Store:
     def save_token(self, token: dict):
         self.set_json("oauth_token", token)
 
+    @staticmethod
+    def decode(row):
+        if row is None: return None
+        result = dict(row)
+        for key in JSON_FIELDS:
+            try: result[key] = json.loads(result.get(key) or "[]")
+            except (json.JSONDecodeError, TypeError): result[key] = []
+        return result
+
     def upsert_vacancy(self, row: dict):
         now = datetime.now(timezone.utc).isoformat()
-        data = {**{"employer": "", "url": "", "score": None, "verdict": "", "strengths": "[]", "gaps": "[]", "letter": "", "status": "new", "error": "", "published_at": "", "accredited_it": 0, "remote": 0}, **row, "updated_at": now}
-        for key in ("strengths", "gaps"):
-            if not isinstance(data[key], str):
-                data[key] = json.dumps(data[key], ensure_ascii=False)
-        cols = "id,name,employer,url,score,verdict,strengths,gaps,letter,status,error,published_at,updated_at,accredited_it,remote"
-        vals = tuple(data[k] for k in cols.split(","))
+        defaults = {"employer": "", "url": "", "score": None, "verdict": "", "strengths": [], "gaps": [], "requirements": [], "letter": "", "status": "new", "error": "", "published_at": "", "accredited_it": 0, "remote": 0, "analysis_resume_id": "", "favorite": 0, "outcome": "", "notes": "", "applied_at": "", "application_resume_id": "", "search_query": "", "search_source": "legacy"}
         with self.lock, self.connect() as db:
-            db.execute(f"INSERT INTO vacancies({cols}) VALUES({','.join('?' for _ in vals)}) ON CONFLICT(id) DO UPDATE SET name=excluded.name,employer=excluded.employer,url=excluded.url,score=excluded.score,verdict=excluded.verdict,strengths=excluded.strengths,gaps=excluded.gaps,letter=excluded.letter,status=excluded.status,error=excluded.error,published_at=excluded.published_at,updated_at=excluded.updated_at,accredited_it=excluded.accredited_it,remote=excluded.remote", vals)
+            db.execute("BEGIN IMMEDIATE")
+            previous = self.decode(db.execute("SELECT * FROM vacancies WHERE id=?", (str(row["id"]),)).fetchone()) or {}
+            data = {**defaults, **previous, **row, "updated_at": now}
+            for key in JSON_FIELDS:
+                if not isinstance(data[key], str): data[key] = json.dumps(data[key], ensure_ascii=False)
+            cols = ["id", "name", *defaults, "updated_at"]
+            db.execute(f"INSERT INTO vacancies({','.join(cols)}) VALUES({','.join('?' for _ in cols)}) ON CONFLICT(id) DO UPDATE SET " + ','.join(f"{k}=excluded.{k}" for k in cols if k != "id"), tuple(data[k] for k in cols))
 
     def vacancies(self, limit=200):
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM vacancies ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
-        result = [dict(r) for r in rows]
-        for row in result:
-            for key in ("strengths", "gaps"):
-                try: row[key] = json.loads(row[key] or "[]")
-                except json.JSONDecodeError: row[key] = []
-        return result
+            return [self.decode(r) for r in db.execute("SELECT * FROM vacancies ORDER BY updated_at DESC LIMIT ?", (limit,))]
+
+    def pending(self):
+        with self.connect() as db:
+            return [self.decode(r) for r in db.execute("SELECT * FROM vacancies WHERE status IN ('new','ready','below_threshold','error') ORDER BY updated_at")]
 
     def vacancy(self, vacancy_id: str):
         with self.connect() as db:
-            row = db.execute("SELECT * FROM vacancies WHERE id=?", (str(vacancy_id),)).fetchone()
-        return dict(row) if row else None
+            return self.decode(db.execute("SELECT * FROM vacancies WHERE id=?", (str(vacancy_id),)).fetchone())
+
+    def reserve_application(self, vacancy_id, daily_limit):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM vacancies WHERE id=?", (vacancy_id,)).fetchone()
+            if not row or row[0] in {"applied", "applying", "needs_review", "skipped", "archived"}:
+                raise ValueError("Вакансия уже отправлена, пропущена или ожидает проверки")
+            count = db.execute("SELECT COUNT(*) FROM application_attempts WHERE created_at>=? AND status IN ('reserved','sent','unknown')", (now[:10],)).fetchone()[0]
+            if daily_limit and count >= daily_limit:
+                raise ValueError("Достигнут дневной лимит откликов (UTC)")
+            attempt = db.execute("INSERT INTO application_attempts(vacancy_id,created_at,status) VALUES(?,?,'reserved')", (vacancy_id, now)).lastrowid
+            db.execute("UPDATE vacancies SET status='applying',updated_at=? WHERE id=?", (now, vacancy_id))
+            return attempt
+
+    def finish_attempt(self, attempt, status):
+        with self.lock, self.connect() as db:
+            db.execute("UPDATE application_attempts SET status=? WHERE id=?", (status, attempt))
+
+    def recover_applications(self):
+        with self.lock, self.connect() as db:
+            db.execute("UPDATE vacancies SET status='needs_review',error='Процесс прерван во время отправки. Проверьте отклик на HH.' WHERE status='applying'")
+            db.execute("UPDATE application_attempts SET status='unknown' WHERE status='reserved'")
+
+    def set_outcome(self, vacancy_id, outcome, notes):
+        if outcome not in OUTCOMES: raise ValueError("Неизвестный этап")
+        with self.lock, self.connect() as db:
+            now = datetime.now(timezone.utc).isoformat()
+            row = db.execute("SELECT * FROM vacancies WHERE id=?", (vacancy_id,)).fetchone()
+            if not row: raise ValueError("Вакансия не найдена")
+            db.execute("UPDATE vacancies SET outcome=?,notes=?,updated_at=? WHERE id=?", (outcome, notes, now, vacancy_id))
+            if outcome:
+                db.execute("""UPDATE vacancies SET status='applied', error='',
+                    application_resume_id=CASE WHEN application_resume_id='' THEN analysis_resume_id ELSE application_resume_id END,
+                    applied_at=CASE WHEN applied_at='' THEN ? ELSE applied_at END WHERE id=?""", (now, vacancy_id))
+            db.execute("INSERT INTO outcome_history(vacancy_id,outcome,created_at) VALUES(?,?,?)", (vacancy_id, outcome, now))
+
+    def metrics(self):
+        with self.connect() as db:
+            groups = [dict(r) for r in db.execute("""SELECT application_resume_id AS resume_id, search_query,
+                COUNT(*) AS total,
+                SUM(outcome='applied') AS applied, SUM(outcome='reply') AS reply,
+                SUM(outcome='interview') AS interview, SUM(outcome='rejected') AS rejected,
+                SUM(outcome='offer') AS offer
+                FROM vacancies WHERE outcome<>'' GROUP BY application_resume_id,search_query""")]
+            used = db.execute("SELECT COUNT(*) FROM application_attempts WHERE created_at>=? AND status IN ('reserved','sent','unknown')", (datetime.now(timezone.utc).date().isoformat(),)).fetchone()[0]
+            return {"groups": groups, "daily_used": used}
 
     def event(self, message: str, level="info"):
         with self.lock, self.connect() as db:
