@@ -1,0 +1,16 @@
+[Unit]
+Description=HH Assistant local application
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/hhru
+EnvironmentFile=-/root/hhru/.env
+ExecStart=/usr/bin/python3 -u /root/hhru/run.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

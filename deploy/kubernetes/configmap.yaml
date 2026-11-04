@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hh-assistant-config
+  namespace: hh-assistant
+data:
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  HH_REDIRECT_URI: http://192.168.1.101:30080/api/auth/callback
+  # Замените контакт перед запуском.
+  HH_USER_AGENT: HHOperationsAssistant/1.0 your-email@example.com

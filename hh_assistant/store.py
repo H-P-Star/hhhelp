@@ -21,6 +21,7 @@ EXTRA_COLUMNS = {
     "application_resume_id": "TEXT NOT NULL DEFAULT ''",
     "search_query": "TEXT NOT NULL DEFAULT ''",
     "search_source": "TEXT NOT NULL DEFAULT 'legacy'",
+    "captcha_url": "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -102,7 +103,7 @@ class Store:
 
     def upsert_vacancy(self, row: dict):
         now = datetime.now(timezone.utc).isoformat()
-        defaults = {"employer": "", "url": "", "score": None, "verdict": "", "strengths": [], "gaps": [], "requirements": [], "letter": "", "status": "new", "error": "", "published_at": "", "accredited_it": 0, "remote": 0, "analysis_resume_id": "", "favorite": 0, "outcome": "", "notes": "", "applied_at": "", "application_resume_id": "", "search_query": "", "search_source": "legacy"}
+        defaults = {"employer": "", "url": "", "score": None, "verdict": "", "strengths": [], "gaps": [], "requirements": [], "letter": "", "status": "new", "error": "", "published_at": "", "accredited_it": 0, "remote": 0, "analysis_resume_id": "", "favorite": 0, "outcome": "", "notes": "", "applied_at": "", "application_resume_id": "", "search_query": "", "search_source": "legacy", "captcha_url": ""}
         with self.lock, self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = self.decode(db.execute("SELECT * FROM vacancies WHERE id=?", (str(row["id"]),)).fetchone()) or {}
@@ -155,7 +156,7 @@ class Store:
             if not row: raise ValueError("Вакансия не найдена")
             db.execute("UPDATE vacancies SET outcome=?,notes=?,updated_at=? WHERE id=?", (outcome, notes, now, vacancy_id))
             if outcome:
-                db.execute("""UPDATE vacancies SET status='applied', error='',
+                db.execute("""UPDATE vacancies SET status='applied', error='', captcha_url='',
                     application_resume_id=CASE WHEN application_resume_id='' THEN analysis_resume_id ELSE application_resume_id END,
                     applied_at=CASE WHEN applied_at='' THEN ? ELSE applied_at END WHERE id=?""", (now, vacancy_id))
             db.execute("INSERT INTO outcome_history(vacancy_id,outcome,created_at) VALUES(?,?,?)", (vacancy_id, outcome, now))

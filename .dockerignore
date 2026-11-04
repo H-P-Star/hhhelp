@@ -1,5 +1,6 @@
 # Секреты и постоянные данные никогда не должны попадать в Docker build context.
 .env
+.env.k8s
 .auth/
 data/
 
@@ -23,6 +24,7 @@ venv/
 # Документация и CI-конфигурация не нужны в runtime image.
 .gitlab-ci.yml
 GITLAB_CICD.md
+deploy/
 
 hhru_deploy_key
 hhru_deploy_key.pub

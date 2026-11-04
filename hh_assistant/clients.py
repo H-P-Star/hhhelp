@@ -10,9 +10,34 @@ import ssl
 
 
 class ApiError(RuntimeError):
-    def __init__(self, status: int, message: str, payload=None):
+    def __init__(self, status: int, message: str, payload=None, *, method="", endpoint=""):
         super().__init__(message)
         self.status, self.payload = status, payload
+        self.method, self.endpoint = method, endpoint
+
+    @staticmethod
+    def _structured_message(payload):
+        if not isinstance(payload, dict):
+            return ""
+        errors = payload.get("errors")
+        if not isinstance(errors, list) and payload.get("type"):
+            errors = [payload]
+        if not isinstance(errors, list):
+            return ""
+        details = []
+        for item in errors:
+            if not isinstance(item, dict):
+                continue
+            error_type = str(item.get("type") or "")
+            value = str(item.get("value") or "")
+            if error_type == "captcha_required" or value == "captcha_required":
+                details.append("HH требует пройти проверку CAPTCHA")
+            elif error_type or value:
+                details.append(": ".join(part for part in (error_type, value) if part))
+        return "; ".join(details)
+
+    def __str__(self):
+        return self.args[0] or self._structured_message(self.payload) or f"HTTP {self.status}"
 
 
 class JsonClient:
@@ -38,9 +63,14 @@ class JsonClient:
                 raw = exc.read().decode(errors="replace")
                 try: payload = json.loads(raw)
                 except json.JSONDecodeError: payload = {"description": raw[:500]}
-                detail = payload.get("description") or payload.get("error") or str(exc)
+                detail = payload.get("description") or payload.get("error") or ApiError._structured_message(payload) or str(exc)
                 if isinstance(detail, dict): detail = detail.get("message") or json.dumps(detail, ensure_ascii=False)
-                raise ApiError(exc.code, str(detail), payload) from exc
+                endpoint = urllib.parse.urlsplit(url)
+                raise ApiError(exc.code, str(detail), payload, method=method,
+                               endpoint=f"{endpoint.hostname}{endpoint.path}") from exc
+            except TimeoutError as exc:
+                endpoint = urllib.parse.urlsplit(url)
+                raise TimeoutError(f"Тайм-аут {method} {endpoint.hostname}{endpoint.path} после {timeout} с") from exc
             except (urllib.error.URLError, ssl.SSLError):
                 if attempt + 1 >= attempts: raise
                 time.sleep(1.5 * (attempt + 1))
@@ -50,13 +80,17 @@ class HHClient:
     API = "https://api.hh.ru"
     OAUTH = "https://hh.ru/oauth"
 
-    def __init__(self, transport=None, user_agent="HHOperationsAssistant/1.0 admin@example.invalid"):
+    def __init__(self, transport=None, user_agent="HHOperationsAssistant/1.0 admin@example.invalid", cookie_provider=None):
         self.http = transport or JsonClient()
         self.user_agent = user_agent
+        self.cookie_provider = cookie_provider
 
     def _headers(self, token=None):
         headers = {"User-Agent": self.user_agent, "HH-User-Agent": self.user_agent}
         if token: headers["Authorization"] = f"Bearer {token}"
+        if token and self.cookie_provider:
+            cookie = self.cookie_provider()
+            if cookie: headers["Cookie"] = cookie
         return headers
 
     def auth_url(self, client_id, redirect_uri, state):
@@ -109,6 +143,53 @@ class HHClient:
         return self.http.request("POST", self.API + "/negotiations", headers=self._headers(token), form=form)
 
     @staticmethod
+    def is_captcha_required(exc: Exception) -> bool:
+        if not isinstance(exc, ApiError) or not isinstance(exc.payload, dict):
+            return False
+        errors = exc.payload.get("errors")
+        if not isinstance(errors, list) and exc.payload.get("type"):
+            errors = [exc.payload]
+        return isinstance(errors, list) and any(
+            isinstance(item, dict) and (item.get("type") == "captcha_required" or item.get("value") == "captcha_required")
+            for item in errors
+        )
+
+    @staticmethod
+    def captcha_url(exc: Exception) -> str:
+        if not isinstance(exc, ApiError) or not isinstance(exc.payload, dict):
+            return ""
+        errors = exc.payload.get("errors")
+        if not isinstance(errors, list) and exc.payload.get("type"):
+            errors = [exc.payload]
+        if not isinstance(errors, list):
+            return ""
+        challenge = next((item for item in errors if isinstance(item, dict) and (item.get("type") == "captcha_required" or item.get("value") == "captcha_required")), None)
+        if not challenge:
+            return ""
+        raw_url = challenge.get("captcha_url") or exc.payload.get("captcha_url") or challenge.get("fallback_url") or exc.payload.get("fallback_url")
+        if not isinstance(raw_url, str) or not raw_url:
+            return ""
+        parsed = urllib.parse.urlsplit(raw_url)
+        # Only expose HH's own HTTPS challenge pages as clickable links.
+        if parsed.scheme != "https" or parsed.hostname not in {"hh.ru", "www.hh.ru"}:
+            return ""
+        if challenge.get("captcha_url") or exc.payload.get("captcha_url"):
+            query = [(key, value) for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if key != "backurl"]
+            query.append(("backurl", "https://hh.ru/"))
+            parsed = parsed._replace(query=urllib.parse.urlencode(query))
+            return urllib.parse.urlunsplit(parsed)
+        return raw_url
+
+    @classmethod
+    def error_message(cls, exc: Exception) -> str:
+        if cls.is_captcha_required(exc):
+            message = "HH просит пройти проверку CAPTCHA. Откройте ссылку, затем повторите действие."
+            if exc.method and exc.endpoint:
+                message += f" Запрос: {exc.method} {exc.endpoint}."
+            return message
+        return str(exc)
+
+    @staticmethod
     def _already_applied_error(exc: ApiError) -> bool:
         errors = exc.payload.get("errors", []) if isinstance(exc.payload, dict) else []
         return any(item.get("value") == "already_applied" for item in errors)
@@ -123,8 +204,13 @@ class HHClient:
             if self._already_applied_error(exc):
                 return {"applied": True, "verified": True}
             raise
-        except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionError):
-            vacancy = self.vacancy(token, vacancy_id)
+        except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionError) as send_error:
+            try:
+                vacancy = self.vacancy(token, vacancy_id)
+            except Exception:
+                # A CAPTCHA while checking an ambiguous POST does not prove
+                # that the application failed. Never turn it into a retry.
+                raise send_error
             if "got_response" in vacancy.get("relations", []):
                 return {"applied": True, "verified": True}
             raise

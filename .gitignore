@@ -2,7 +2,10 @@ data/
 __pycache__/
 *.pyc
 .env
+.env.k8s
 .auth/
 hhru_deploy_key
 hhru_deploy_key.pub
 hhru_known_hosts
+
+*.swp

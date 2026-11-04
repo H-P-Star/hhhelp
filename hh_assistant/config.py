@@ -32,7 +32,7 @@ class Settings:
         "Здравствуйте! Меня заинтересовала вакансия {vacancy_name}. "
         "{generated_body}\n\nС уважением, {candidate_name}"
     )
-    lm_url: str = "http://198.18.0.1:1234/v1"
+    lm_url: str = "http://192.168.56.1:1234/v1"
     lm_model: str = "google/gemma-4-26b-a4b"
 
     def public(self) -> dict:

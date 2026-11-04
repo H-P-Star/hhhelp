@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from hh_assistant.clients import ApiError, HHClient, LMStudioClient
 from hh_assistant.config import Settings
 from hh_assistant.store import Store
-from hh_assistant.worker import Worker
+from hh_assistant.worker import HHChallengeRequired, Worker
 
 
 class WorkflowTests(unittest.TestCase):
@@ -225,6 +225,113 @@ class WorkflowTests(unittest.TestCase):
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM outcome_history').fetchone()[0], 2)
         self.assertEqual(self.store.metrics()['groups'][0]['offer'], 1)
+
+    def test_confirmed_outcome_clears_stale_captcha_and_preserves_notes(self):
+        url = 'https://hh.ru/account/captcha?state=test'
+        self.row(status='error', captcha_url=url, notes='Existing note')
+        self.worker.set_captcha_url(url)
+        self.store.set_json('pending_manual_captcha:42', {'intent': 'apply', 'captcha_url': url})
+        result = self.worker.action('42', 'outcome', {'outcome': 'rejected'})
+        self.assertEqual(result['captcha_url'], '')
+        self.assertEqual(result['notes'], 'Existing note')
+        self.assertEqual(self.worker.status()['captcha_url'], '')
+        self.assertEqual(self.store.get_json('pending_manual_captcha:42'), {})
+        self.worker.run_once()
+        self.hh.apply_verified.assert_not_called()
+
+    def test_outcome_does_not_clear_another_vacancy_challenge(self):
+        self.row(status='error', captcha_url='https://hh.ru/account/captcha?state=old')
+        active = 'https://hh.ru/account/captcha?state=current'
+        self.worker.set_captcha_url(active)
+        self.worker.action('42', 'outcome', {'outcome': 'rejected'})
+        self.assertEqual(self.worker.status()['captcha_url'], active)
+
+    @staticmethod
+    def captcha(state='test'):
+        return ApiError(403, 'captcha', {'errors': [{
+            'type': 'captcha_required',
+            'captcha_url': f'https://hh.ru/account/captcha?state={state}',
+        }]})
+
+    def pause_on_captcha(self, before_send=False):
+        self.row()
+        target = self.hh.vacancy if before_send else self.hh.apply_verified
+        target.side_effect = self.captcha()
+        with self.assertRaises(HHChallengeRequired):
+            self.worker.process({'id': '42'}, self.settings, 'token', {}, Mock(), 'Test')
+        target.side_effect = None
+        self.hh.reset_mock()
+        return Worker(self.store, self.hh)
+
+    def test_automatic_post_resumes_before_any_reads_after_restart(self):
+        restarted = self.pause_on_captcha()
+        with patch('hh_assistant.worker.LMStudioClient') as lm:
+            restarted.run_once()
+            lm.return_value.analyze.assert_not_called()
+        self.assertEqual(self.hh.mock_calls[0][0], 'apply_verified')
+        self.hh.vacancy.assert_not_called()
+        self.hh.apply_verified.assert_called_once()
+        self.assertEqual(self.store.vacancy('42')['status'], 'applied')
+        self.assertEqual(self.store.get_json('pending_worker_captcha'), {})
+
+    def test_read_captcha_resumes_vacancy_before_search(self):
+        restarted = self.pause_on_captcha(before_send=True)
+        restarted.run_once()
+        self.assertEqual([c[0] for c in self.hh.mock_calls[:2]], ['vacancy', 'apply_verified'])
+        self.assertEqual(self.store.vacancy('42')['status'], 'applied')
+
+    def test_repeated_post_captcha_keeps_pending_action_and_stops_reads(self):
+        restarted = self.pause_on_captcha()
+        self.hh.apply_verified.side_effect = self.captcha('new')
+        with self.assertRaises(HHChallengeRequired):
+            restarted.run_once()
+        self.assertEqual([c[0] for c in self.hh.mock_calls], ['apply_verified'])
+        pending = self.store.get_json('pending_worker_captcha')
+        self.assertEqual(pending['captcha_url'], HHClient.captcha_url(self.captcha('new')))
+        self.assertEqual(pending['vacancy']['id'], '42')
+        self.assertEqual(self.store.metrics()['daily_used'], 0)
+
+    def test_disabled_auto_apply_does_not_resume_post(self):
+        restarted = self.pause_on_captcha()
+        self.settings.auto_apply = False
+        self.store.save_settings(self.settings)
+        restarted.run_once()
+        self.hh.apply_verified.assert_not_called()
+        self.assertEqual(self.store.vacancy('42')['status'], 'ready')
+
+    def test_changed_resume_discards_saved_vacancy_before_reanalysis(self):
+        restarted = self.pause_on_captcha()
+        self.settings.resume_id = 'resume-2'
+        self.settings.dry_run = True
+        self.store.save_settings(self.settings)
+        with patch('hh_assistant.worker.LMStudioClient') as lm:
+            lm.return_value.analyze.return_value = {'score': 70, 'cover_letter': 'New letter'}
+            restarted.run_once()
+        self.hh.vacancy.assert_called_once()
+        self.hh.apply_verified.assert_not_called()
+        self.assertEqual(self.store.vacancy('42')['analysis_resume_id'], 'resume-2')
+
+    def test_verify_does_not_clear_another_vacancy_challenge(self):
+        self.row(status='needs_review')
+        self.hh.vacancy.return_value['relations'] = ['got_response']
+        active = 'https://hh.ru/account/captcha?state=another'
+        self.worker.set_captcha_url(active)
+        self.worker.action('42', 'verify', {})
+        self.assertEqual(self.store.vacancy('42')['status'], 'applied')
+        self.assertEqual(self.worker.status()['captcha_url'], active)
+
+    def test_captcha_during_ambiguous_send_check_cannot_enable_resend(self):
+        transport = Mock()
+        transport.request.side_effect = [urllib.error.URLError('connection lost'), self.captcha()]
+        hh = HHClient(transport)
+        self.row()
+        with self.assertRaises(urllib.error.URLError) as error:
+            hh.apply_verified('token', 'resume-1', '42')
+        self.hh.apply_verified.side_effect = error.exception
+        self.worker.action('42', 'apply', {})
+        self.assertEqual(self.store.vacancy('42')['status'], 'needs_review')
+        self.worker.run_once()
+        self.hh.apply_verified.assert_called_once()
 
     def test_atomic_reservation_allows_only_one_sender(self):
         self.row()
