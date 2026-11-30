@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import threading
 import time
+import traceback
 import urllib.parse
+
+from .captcha_solver import CaptchaSolver
 
 
 class CaptchaBrowser:
-    """Open an HH API challenge in the server's headless browser for a human to solve."""
+    """Keep automatic recognition and manual CAPTCHA input in one HH session."""
 
     CAPTCHA_IMAGE = 'img[data-qa="account-captcha-picture"]'
     CAPTCHA_INPUT = 'input[data-qa="account-captcha-input"]'
@@ -19,6 +21,7 @@ class CaptchaBrowser:
         self.lock = threading.RLock()
         self.answer_event = threading.Event()
         self.closed = threading.Event()
+        self.manual_only = threading.Event()
         self.answer = ""
         self.retry_vacancy_id = ""
         self.thread = None
@@ -42,8 +45,9 @@ class CaptchaBrowser:
             self.closed.clear()
             self.answer_event.clear()
             self.answer = ""
+            self.manual_only.clear()
             self._set(running=True, stage="starting", captcha="",
-                      message="Открываю форму отклика HH…")
+                      solver="", llm_attempts=0, message="Открываю форму отклика HH…")
             def run():
                 try:
                     message = operation(self)
@@ -73,7 +77,8 @@ class CaptchaBrowser:
             self.closed.clear()
             self.answer_event.clear()
             self.answer = ""
-            self._set(running=True, stage="starting", captcha="", message="Открываю форму отклика HH…")
+            self.manual_only.clear()
+            self._set(running=True, stage="starting", captcha="", solver="", llm_attempts=0, message="Открываю форму отклика HH…")
         try:
             message = operation(self)
             self._set(running=False, stage="done", captcha="", message=message)
@@ -87,34 +92,9 @@ class CaptchaBrowser:
                     self.thread = None
 
     def human_captcha(self, page, before_submit):
-        """Expose the current page's image; submit only text supplied by the user."""
-        field = page.locator(self.CAPTCHA_INPUT).first
-        picture = page.locator(self.CAPTCHA_IMAGE + ', img[alt="captcha"]').first
-        for attempt in range(5):
-            if not field.is_visible():
-                return
-            try:
-                picture.wait_for(state="visible", timeout=10000)
-                page.wait_for_function("img => img.complete && img.naturalWidth > 0", arg=picture.element_handle(), timeout=10000)
-            except Exception:
-                renew = page.locator('[data-qa="captcha-renew-text"]').first
-                if attempt == 0 and renew.is_visible():
-                    renew.click()
-                    continue
-                raise RuntimeError("HH не загрузил картинку CAPTCHA. Отклик требует проверки.")
-            raw = picture.screenshot()
-            self._set(running=True, stage="captcha",
-                      message="Нужно пройти CAPTCHA для отклика. Введите символы с картинки.",
-                      captcha="data:image/png;base64," + base64.b64encode(raw).decode())
-            answer = self._wait_answer(timeout=600)
-            before_submit()
-            field.fill(answer)
-            field.press("Enter")
-            page.wait_for_timeout(2000)
-        if field.is_visible():
-            raise RuntimeError("HH не принял CAPTCHA. Отклик требует проверки.")
+        CaptchaSolver(self).solve(page, before_submit)
 
-    def start(self, url: str, retry_vacancy_id=""):
+    def start(self, url: str, retry_vacancy_id="", automatic=True, initial_delay=0):
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme != "https" or parsed.hostname not in {"hh.ru", "www.hh.ru"} or parsed.path != "/account/captcha":
             raise ValueError("Ожидается ссылка CAPTCHA hh.ru")
@@ -126,15 +106,21 @@ class CaptchaBrowser:
             parsed = parsed._replace(query=urllib.parse.urlencode(query))
             url = urllib.parse.urlunsplit(parsed)
 
-        if self.thread and self.thread.is_alive():
-            raise ValueError("Проверка CAPTCHA уже открыта")
-        self.closed.clear()
-        self.answer_event.clear()
-        self.answer = ""
-        self.retry_vacancy_id = str(retry_vacancy_id or "")
-        self._set(running=True, stage="starting", message="Открываю CAPTCHA в Chromium на сервере…", captcha="")
-        self.thread = threading.Thread(target=self._thread, args=(url, self.retry_vacancy_id), daemon=True, name="hh-captcha-browser")
-        self.thread.start()
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                raise ValueError("Проверка CAPTCHA уже открыта")
+            self.closed.clear()
+            self.answer_event.clear()
+            self.answer = ""
+            self.manual_only.clear()
+            if not automatic:
+                self.manual_only.set()
+            self.retry_vacancy_id = str(retry_vacancy_id or "")
+            self._set(running=True, stage="starting", message="Открываю CAPTCHA в Chromium на сервере…", captcha="", solver="", llm_attempts=0)
+            if initial_delay:
+                self._set(stage="cooldown", message=f"HH повторно требует CAPTCHA. Автоматический повтор через {initial_delay} с.")
+            self.thread = threading.Thread(target=self._thread, args=(url, self.retry_vacancy_id, initial_delay), daemon=True, name="hh-captcha-browser")
+            self.thread.start()
         return self.status()
 
     def submit(self, value: str, revision=None):
@@ -157,6 +143,14 @@ class CaptchaBrowser:
         self.closed.set()
         self.answer_event.set()
 
+    def use_manual_input(self):
+        with self.lock:
+            if self.data.get("stage") not in {"recognizing", "cooldown"} or not self.data.get("captcha"):
+                raise ValueError("Сейчас нет распознаваемой CAPTCHA")
+            self.manual_only.set()
+            self._set(stage="captcha", solver="manual", message="Введите символы с картинки. Ответ LLM будет отброшен.")
+        return self.status()
+
     def _set(self, **values):
         with self.lock:
             self.data.update(values)
@@ -175,9 +169,12 @@ class CaptchaBrowser:
             raise InterruptedError("Проверка CAPTCHA закрыта")
         raise TimeoutError("Истекло время ожидания ответа CAPTCHA")
 
-    def _thread(self, url, retry_vacancy_id):
+    def _thread(self, url, retry_vacancy_id, initial_delay=0):
         try:
-            asyncio.run(self._run(url))
+            for _ in range(initial_delay):
+                if self.closed.wait(1) or not self.store.get_json("worker_enabled", False):
+                    raise InterruptedError("Поиск остановлен")
+            self._run(url)
             if self.status().get("stage") == "done" and self.on_solved:
                 if retry_vacancy_id:
                     self._set(running=True, stage="retrying", message="CAPTCHA пройдена. Повторяю отклик выбранной вакансии…")
@@ -190,6 +187,9 @@ class CaptchaBrowser:
         except InterruptedError:
             self._set(running=False, stage="closed", message="Проверка CAPTCHA закрыта")
         except Exception as exc:
+            frames = traceback.extract_tb(exc.__traceback__)
+            local = [f"{frame.name}:{frame.lineno}" for frame in frames if '/hh_assistant/' in frame.filename]
+            self.store.event(f"Ошибка браузера CAPTCHA ({type(exc).__name__}): {' → '.join(local)}.", "warning")
             self._set(running=False, stage="error", message=f"Не удалось открыть CAPTCHA: {exc.__class__.__name__}")
 
     @staticmethod
@@ -198,34 +198,24 @@ class CaptchaBrowser:
         return domain == "hh.ru" or domain.endswith(".hh.ru")
 
     @staticmethod
-    async def _image_data(page):
-        image = page.locator(CaptchaBrowser.CAPTCHA_IMAGE).first
-        try:
-            if await image.is_visible():
-                raw = await image.screenshot()
-                return "data:image/png;base64," + base64.b64encode(raw).decode()
-        except Exception:
-            pass
-        raw = await page.screenshot(full_page=True)
+    def _image_data(page):
+        image = page.locator(CaptchaSolver.IMAGE).first
+        raw = image.screenshot() if image.is_visible() else page.screenshot(full_page=True)
         return "data:image/png;base64," + base64.b64encode(raw).decode()
 
-    async def _run(self, url):
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise RuntimeError("Playwright не установлен") from exc
+    def _run(self, url):
+        from playwright.sync_api import sync_playwright
 
-        async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            page = None
+            navigation = []
             try:
-                context = await browser.new_context(**pw.devices["Galaxy A55"])
-                cookies = self.store.get_json("browser_cookies", [])
-                cookies = [cookie for cookie in cookies if self._cookie_for_hh(cookie)]
+                context = browser.new_context(**pw.devices["Galaxy A55"])
+                cookies = [c for c in self.store.get_json("browser_cookies", []) if self._cookie_for_hh(c)]
                 if cookies:
-                    await context.add_cookies(cookies)
-
-                page = await context.new_page()
-                navigation = []
+                    context.add_cookies(cookies)
+                page = context.new_page()
 
                 def record_response(response):
                     parsed = urllib.parse.urlsplit(response.url)
@@ -236,64 +226,41 @@ class CaptchaBrowser:
                         del navigation[:-8]
 
                 page.on("response", record_response)
-
-                def record_completion():
+                page.goto(url, timeout=60000, wait_until="commit")
+                page.wait_for_timeout(1800)
+                if urllib.parse.urlsplit(page.url).path.rstrip("/") == "/account/captcha":
+                    picture = page.locator(CaptchaSolver.IMAGE).first
+                    field = page.locator(self.CAPTCHA_INPUT).first
+                    try:
+                        field.wait_for(state="visible", timeout=10000)
+                        picture.wait_for(state="visible", timeout=10000)
+                    except Exception:
+                        pass
+                    if not picture.is_visible() or not field.is_visible():
+                        self._set(running=False, stage="unsupported", captcha=self._image_data(page),
+                                  message="Это не текстовая CAPTCHA. Пройдите интерактивную проверку на сайте HH.")
+                        return
+                    solver = CaptchaSolver(self)
+                    solver.solve(page, solver.check_open)
+                    # The destination can keep analytics/images loading long
+                    # after HH accepted the answer. Only require navigation.
+                    page.wait_for_url(lambda value: urllib.parse.urlsplit(value).path.rstrip("/") != "/account/captcha",
+                                      wait_until="commit", timeout=10000)
+                parsed = urllib.parse.urlsplit(page.url)
+                self.store.event(
+                    f"Chromium завершил страницу CAPTCHA: {parsed.hostname}{parsed.path}. "
+                    f"Ответы браузера: {'; '.join(navigation)}. Доступ к API проверяется следующим запросом."
+                )
+                self.store.set_json("browser_cookies", context.cookies())
+                self.store.set_json("captcha_api_cookies_enabled", True)
+                self._set(running=False, stage="done", message="HH завершил проверку CAPTCHA.", captcha="")
+            except Exception:
+                if page is not None:
                     parsed = urllib.parse.urlsplit(page.url)
                     self.store.event(
-                        f"Chromium завершил страницу CAPTCHA: {parsed.hostname}{parsed.path}. "
-                        f"Ответы браузера: {'; '.join(navigation)}. Доступ к API проверяется следующим запросом."
+                        f"Завершение CAPTCHA не подтверждено: {parsed.hostname}{parsed.path}. "
+                        f"Ответы браузера: {'; '.join(navigation)}.", "warning"
                     )
-
-                await page.goto(url, timeout=60000, wait_until="domcontentloaded")
-                await page.wait_for_timeout(1800)
-                if urllib.parse.urlsplit(page.url).path.rstrip("/") != "/account/captcha":
-                    record_completion()
-                    self.store.set_json("browser_cookies", await context.cookies())
-                    self.store.set_json("captcha_api_cookies_enabled", True)
-                    self._set(running=False, stage="done", message="HH уже завершил проверку CAPTCHA.", captcha="")
-                    return
-                captcha_image = page.locator(self.CAPTCHA_IMAGE).first
-                captcha_input = page.locator(self.CAPTCHA_INPUT).first
-                try:
-                    supported = await captcha_image.is_visible() and await captcha_input.is_visible()
-                except Exception:
-                    supported = False
-
-                screenshot = await self._image_data(page)
-                if not supported:
-                    self._set(
-                        running=False,
-                        stage="unsupported",
-                        message="Chromium на сервере открыл страницу HH, но это не текстовая CAPTCHA входа. Используйте прямую ссылку из карточки.",
-                        captcha=screenshot,
-                    )
-                    return
-
-                for attempt in range(5):
-                    self._set(
-                        running=True,
-                        stage="captcha",
-                        message="Введите символы с картинки. Проверка открыта в Chromium на сервере.",
-                        captcha=screenshot,
-                    )
-                    answer = await asyncio.to_thread(self._wait_answer)
-                    await captcha_input.fill(answer)
-                    await captcha_input.press("Enter")
-                    await page.wait_for_timeout(1800)
-                    path = urllib.parse.urlsplit(page.url).path.rstrip("/")
-                    if path != "/account/captcha":
-                        record_completion()
-                        self.store.set_json("browser_cookies", await context.cookies())
-                        self.store.set_json("captcha_api_cookies_enabled", True)
-                        self._set(running=False, stage="done", message="HH завершил проверку CAPTCHA.", captcha="")
-                        return
-                    screenshot = await self._image_data(page)
-
-                self._set(
-                    running=False,
-                    stage="error",
-                    message="HH не принял ответ после нескольких попыток. Можно открыть прямую ссылку и пройти проверку в браузере Windows.",
-                    captcha=screenshot,
-                )
+                raise
             finally:
-                await browser.close()
+                browser.close()

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check HH assistant once per hour without OpenAI calls
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=hh-assistant-watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -216,10 +216,45 @@ class HHClient:
             raise
 
 
+class CaptchaReadError(ValueError):
+    """The model returned unusable OCR; another image may be readable."""
+
+
 class LMStudioClient:
     def __init__(self, base_url, model, transport=None):
         self.base_url, self.model = base_url.rstrip("/"), model
         self.http = transport or JsonClient()
+
+    def read_captcha(self, image_url: str) -> str:
+        if not image_url.startswith("data:image/png;base64,") or len(image_url) > 4_000_000:
+            raise ValueError("Ожидается небольшая PNG-картинка CAPTCHA")
+        payload = {
+            "model": self.model, "temperature": 0, "max_tokens": 128, "reasoning_effort": "none",
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "Что тут написано. Учти что тут может быть рандомный набор символов на кириллице. Ответь только текстом с картинки, без пояснений."},
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                ]},
+            ],
+        }
+        result = self.http.request("POST", self.base_url + "/chat/completions", json_body=payload,
+                                   timeout=90, retry_network=False)
+        content = result["choices"][0]["message"].get("content") or ""
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
+        # Accept plain OCR text; tolerate the previous JSON format as well.
+        answer = content
+        if content.startswith(('{', '[', '"')) or content == 'null':
+            try:
+                parsed = json.loads(content)
+            except (ValueError, TypeError) as exc:
+                raise CaptchaReadError("LLM вернула непригодный текст CAPTCHA") from exc
+            answer = parsed.get("text") if isinstance(parsed, dict) else parsed if isinstance(parsed, str) else None
+        if not isinstance(answer, str):
+            raise CaptchaReadError("LLM не вернула текст CAPTCHA")
+        answer = " ".join(answer.split())
+        if answer and not re.fullmatch(r"[А-Яа-яЁёA-Za-z0-9 -]{1,64}", answer):
+            raise CaptchaReadError("LLM вернула неподходящий ответ CAPTCHA")
+        return answer
 
     @staticmethod
     def plain(html):
@@ -247,7 +282,32 @@ class LMStudioClient:
 {resume_text}
 ВАКАНСИЯ:
 {vacancy_text}"""
-        payload = {"model": self.model, "temperature": 0.15, "messages": [{"role": "system", "content": "Отвечай валидным JSON на русском языке."}, {"role": "user", "content": prompt}]}
+        properties = {
+            "score": {"type": "integer", "minimum": 0, "maximum": 100},
+            "verdict": {"type": "string"},
+            "strengths": {"type": "array", "items": {"type": "string"}},
+            "gaps": {"type": "array", "items": {"type": "string"}},
+            "cover_letter": {"type": "string"},
+            "requirements": {"type": "array", "items": {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "requirement": {"type": "string"},
+                    "importance": {"type": "string", "enum": ["required", "preferred", "unspecified"]},
+                    "evidence": {"type": "string"}, "gap": {"type": "string"},
+                    "match": {"type": "string", "enum": ["met", "partial", "unknown", "missing"]},
+                },
+                "required": ["requirement", "importance", "evidence", "gap", "match"],
+            }},
+        }
+        payload = {
+            "model": self.model, "temperature": 0.15, "max_tokens": 4096, "reasoning_effort": "none",
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "vacancy_analysis", "strict": True,
+                "schema": {"type": "object", "properties": properties,
+                           "required": list(properties), "additionalProperties": False},
+            }},
+            "messages": [{"role": "system", "content": "Отвечай валидным JSON на русском языке."}, {"role": "user", "content": prompt}],
+        }
         result = self.http.request("POST", self.base_url + "/chat/completions", json_body=payload, timeout=180, retry_network=True)
         content = result["choices"][0]["message"]["content"].strip()
         if content.startswith("```"):

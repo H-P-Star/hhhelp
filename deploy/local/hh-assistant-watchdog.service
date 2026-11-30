@@ -1,0 +1,8 @@
+[Unit]
+Description=Hourly local HH assistant health check
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/hhru
+ExecStart=/usr/bin/python3 -m hh_assistant.watchdog

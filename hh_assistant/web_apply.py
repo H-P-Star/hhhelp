@@ -3,6 +3,10 @@ from __future__ import annotations
 import urllib.parse
 
 
+class WebSessionRequired(RuntimeError):
+    pass
+
+
 class WebApplication:
     """Use HH's visible response form with a human handling any CAPTCHA."""
 
@@ -39,7 +43,12 @@ class WebApplication:
                 if chat.is_visible():
                     return context.cookies()
                 if captcha.is_visible():
-                    self.control.human_captcha(page, before_send)
+                    # A CAPTCHA protecting the initial GET is not an
+                    # application attempt. Reserve only at the response click.
+                    self.control.human_captcha(page, lambda: None)
+                if (page.get_by_role('link', name='Войти', exact=True).first.is_visible()
+                        or page.get_by_role('button', name='Войти', exact=True).first.is_visible()):
+                    raise WebSessionRequired('Браузер HH не авторизован; нужна отправка через API.')
                 response_link = page.locator('[data-qa="vacancy-response-link-top"]').first
                 response_link.wait_for(state="visible", timeout=15000)
                 before_send()

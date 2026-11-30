@@ -125,6 +125,25 @@ class Store:
         with self.connect() as db:
             return self.decode(db.execute("SELECT * FROM vacancies WHERE id=?", (str(vacancy_id),)).fetchone())
 
+    def clear_search_history(self):
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT id FROM vacancies v
+                WHERE status IN ('new','ready','below_threshold','error','manual_test','archived')
+                  AND favorite=0 AND outcome='' AND notes='' AND applied_at=''
+                  AND NOT EXISTS (SELECT 1 FROM application_attempts a WHERE a.vacancy_id=v.id
+                                  AND a.status IN ('reserved','sent','unknown'))
+                  AND NOT EXISTS (SELECT 1 FROM outcome_history h WHERE h.vacancy_id=v.id)""").fetchall()
+            removed = {row['id'] for row in rows}
+            db.executemany("DELETE FROM kv WHERE key=?", [(f"pending_manual_captcha:{vid}",) for vid in removed])
+            pending = db.execute("SELECT value FROM kv WHERE key='pending_worker_captcha'").fetchone()
+            if pending and str(json.loads(pending['value']).get('vacancy_id', '')) in removed:
+                db.execute("DELETE FROM kv WHERE key IN ('pending_worker_captcha','captcha_url','captcha_auto_chain')")
+            db.executemany("DELETE FROM vacancies WHERE id=?", [(vid,) for vid in removed])
+            db.execute("DELETE FROM kv WHERE key IN ('search_signature','search_page_cursor','resume_page_cursor')")
+            preserved = db.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0]
+            return {"deleted": len(removed), "preserved": preserved}
+
     def reserve_application(self, vacancy_id, daily_limit):
         now = datetime.now(timezone.utc).isoformat()
         with self.lock, self.connect() as db:

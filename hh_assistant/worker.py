@@ -22,6 +22,7 @@ class Worker:
         self.stop_event = threading.Event()
         self.thread = None
         self.web_control = None
+        self.on_captcha = None
         self.application_transport = os.environ.get("HH_APPLICATION_TRANSPORT", "api")
         self.action_lock = threading.RLock()
         self.lifecycle_lock = threading.Lock()
@@ -96,6 +97,12 @@ class Worker:
                 self.store.event(f"Цикл остановлен: {exc}", "error")
         finally:
             self.state.update(running=False, phase="idle", retry_in=0)
+            if (self.on_captcha and self.state.get("captcha_url") and not self.stop_event.is_set()
+                    and self.store.settings().auto_solve_captcha):
+                try:
+                    self.on_captcha()
+                except Exception as exc:
+                    self.store.event(f"Автоматическое открытие CAPTCHA не выполнено: {type(exc).__name__}", "warning")
 
     def token(self):
         data = self.store.token()
@@ -304,8 +311,17 @@ class Worker:
             self.store.upsert_vacancy({**row, "status": "archived", "error": "Вакансия в архиве HH — отклик недоступен", "captcha_url": ""})
             return
         if self.application_transport == "browser" and self.web_control is not None and not vacancy.get("has_test"):
-            self.web_control.run_inline(lambda control: self.apply_web(row["id"], control, automatic=automatic))
-            return
+            from .web_apply import WebSessionRequired
+            try:
+                self.web_control.run_inline(lambda control: self.apply_web(row["id"], control, automatic=automatic))
+                return
+            except WebSessionRequired:
+                current = self.store.vacancy(row['id'])
+                if not current or current['status'] in {'applied', 'applying', 'needs_review'}:
+                    raise
+                self.store.event('Браузер HH не авторизован. Продолжаю отклик через авторизованный API.', 'warning')
+                if set(vacancy).issubset({'id'}):
+                    vacancy = self.hh.vacancy(token, row['id'])
         def check():
             if automatic and self.stop_event.is_set(): raise InterruptedError("Отправка отменена")
             current = self.store.settings()

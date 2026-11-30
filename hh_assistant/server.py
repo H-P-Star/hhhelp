@@ -34,10 +34,48 @@ class Application:
         self.browser_auth = BrowserAuth(self.store, self.hh)
         self.captcha_browser = CaptchaBrowser(self.store, self.resume_after_captcha)
         self.worker.web_control = self.captcha_browser
+        self.worker.on_captcha = self.open_worker_captcha
         self._auth_status_lock = threading.Lock()
         self._auth_status_cache = None
         if self.store.get_json("worker_enabled", False) and not self.worker.status().get("captcha_url"):
             self.worker.start()
+        elif self.store.get_json("worker_enabled", False) and self.store.settings().auto_solve_captcha:
+            self.open_worker_captcha()
+
+    def open_worker_captcha(self):
+        if not self.store.get_json("worker_enabled", False) or not self.store.settings().auto_solve_captcha:
+            return
+        url = self.worker.status().get("captcha_url")
+        if not url or self.captcha_browser.status().get("running"):
+            return
+        previous = self.captcha_browser.thread
+        if previous and previous is not threading.current_thread() and previous.is_alive():
+            previous.join(timeout=5)
+            if previous.is_alive():
+                return
+        pending = self.store.get_json("pending_worker_captcha", {})
+        operation = str(pending.get("vacancy_id") or "search") + (":send" if pending.get("vacancy") else ":read")
+        chain = self.store.get_json("captcha_auto_chain", {})
+        count = chain.get("count", 0) if chain.get("operation") == operation and time.time() - chain.get("time", 0) < 1800 else 0
+        delay = 0 if count < 3 else min(900, 60 * 2 ** min(count - 3, 4))
+        self.store.set_json("captcha_auto_chain", {"operation": operation, "count": count + 1, "time": time.time()})
+        if delay:
+            self.store.event(f"HH повторно запрашивает CAPTCHA для того же действия; повтор через {delay} с.", "warning")
+        self.captcha_browser.start(url, automatic=True, initial_delay=delay)
+
+    def clear_search_history(self):
+        with self.worker.lifecycle_lock, self.captcha_browser.lock:
+            if self.worker.status()['running'] or self.captcha_browser.status().get('running'):
+                raise ValueError("Остановите поиск и завершите текущую проверку HH перед очисткой истории.")
+            if not self.worker.action_lock.acquire(blocking=False):
+                raise ValueError("Дождитесь завершения текущего действия с вакансией.")
+            try:
+                result = self.store.clear_search_history()
+                self.worker.state.update(captcha_url=self.store.get_json('captcha_url', ''), last_error='')
+                self.store.event(f"История поиска очищена: удалено {result['deleted']}, сохранено {result['preserved']} вакансий.")
+                return result
+            finally:
+                self.worker.action_lock.release()
 
     def hh_api_cookies(self):
         if not self.store.get_json("captcha_api_cookies_enabled", False):
@@ -70,6 +108,8 @@ class Application:
         return "; ".join(pairs)
 
     def resume_after_captcha(self, retry_vacancy_id=""):
+        if self.captcha_browser.status().get("solver") == "manual":
+            self.store.set_json("captcha_auto_chain", {})
         if retry_vacancy_id:
             row = self.store.vacancy(str(retry_vacancy_id))
             if not row or not row.get("captcha_url"):
@@ -208,6 +248,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         try:
+            if path == "/api/history/clear":
+                body = self.body()
+                if body.get('confirm') is not True:
+                    raise ValueError("Подтвердите очистку истории поиска.")
+                return self.json_response(self.app.clear_search_history())
             if path.startswith("/api/vacancies/"):
                 parts = path.strip("/").split("/")
                 if len(parts) != 4: raise ValueError("Неверный адрес действия")
@@ -243,6 +288,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.body()
                 self.app.captcha_browser.submit(str(body.get("answer", "")), revision=body.get("revision"))
                 return self.json_response({"submitted": True})
+            if path == "/api/captcha/browser/manual":
+                self.body()
+                return self.json_response(self.app.captcha_browser.use_manual_input())
             if path == "/api/captcha/browser/stop":
                 self.app.captcha_browser.stop()
                 return self.json_response({"stopped": True})

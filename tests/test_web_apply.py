@@ -137,6 +137,30 @@ class WebApplicationTests(unittest.TestCase):
         self.assertEqual(self.store.vacancy('42')['status'], 'needs_review')
         self.hh.apply_verified.assert_not_called()
 
+    def test_unauthorized_browser_falls_back_to_api_before_reserving_send(self):
+        from hh_assistant.web_apply import WebSessionRequired
+        self.use_browser_transport()
+        self.hh.vacancy.return_value = {'id': '42', 'has_test': False}
+        with patch('hh_assistant.web_apply.WebApplication') as web:
+            web.return_value.apply.side_effect = WebSessionRequired('Login required')
+            self.worker.send(self.store.vacancy('42'), {'id': '42'}, 'token', self.store.settings())
+        self.hh.apply_verified.assert_called_once()
+        self.assertEqual(self.store.vacancy('42')['status'], 'applied')
+        self.assertEqual(self.store.metrics()['daily_used'], 1)
+
+    def test_session_error_after_send_started_does_not_fall_back_to_api(self):
+        from hh_assistant.web_apply import WebSessionRequired
+        self.use_browser_transport()
+        def apply(vid, letter, required, before_send):
+            before_send()
+            raise WebSessionRequired('Session changed after click')
+        with patch('hh_assistant.web_apply.WebApplication') as web:
+            web.return_value.apply.side_effect = apply
+            with self.assertRaises(WebSessionRequired):
+                self.worker.send(self.store.vacancy('42'), {'id': '42'}, 'token', self.store.settings())
+        self.hh.apply_verified.assert_not_called()
+        self.assertEqual(self.store.vacancy('42')['status'], 'needs_review')
+
     def test_automatic_stop_before_browser_submit_prevents_send(self):
         self.use_browser_transport()
         def apply(vid, letter, required, before_send):
